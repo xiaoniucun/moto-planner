@@ -5,7 +5,7 @@
 | 內容 | 來源 | 授權 |
 |---|---|---|
 | 道路、路線、地名與設施 | © [OpenStreetMap 貢獻者](https://www.openstreetmap.org/copyright)；由 [FOSSGIS Valhalla](https://valhalla.openstreetmap.de/)、[OSRM](https://project-osrm.org/)、[Nominatim](https://nominatim.org/) 提供服務；部分經 [Overture Maps](https://overturemaps.org/) 2026-12-16.0 取得 | ODbL 1.0 |
-| 住宿、部分景點與加油站 | Overture Maps places 2026-12-16.0 | CDLA-Permissive-2.0 等，依各筆 |
+| 住宿、店家、部分景點與加油站 | Overture Maps places 2026-12-16.0 | [CDLA-Permissive-2.0](https://cdla.dev/permissive-2-0/)（Meta、Microsoft 等）；部分來自 Foursquare OS Places，Copyright 2024 Foursquare Labs, Inc.，[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)；AllThePlaces 為 CC0。名稱與座標經篩選、去重與格式轉換 |
 | 天氣 | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 |
 | 底圖 | [內政部國土測繪中心](https://maps.nlsc.gov.tw/) | 依提供者規定 |
 | 中油加油站 | 台灣中油公開站點資料，經 [Misio620/cpc-direct-stations](https://github.com/Misio620/cpc-direct-stations)（政府資料開放授權條款）與 [littlechintw/CPC_Station_Data](https://github.com/littlechintw/CPC_Station_Data)（鏡像未標示授權） | 見左 |

@@ -1,7 +1,7 @@
 /* 離線支援。版本字串由 build.mjs 依內容雜湊填入。
  * 程式本體：先用快取，新版在背景下載，使用者按「更新」或下次完全關閉重開才換。
  * 底圖：有網路就抓新的並留一份，沒網路才用看過的那份。路線與天氣由程式自己存，這裡不碰。 */
-const APP = 'twmoto-app-5ef5a7ab4fe8', TILE = 'twmoto-tile', MAX_TILES = 3000;
+const APP = 'twmoto-app-cda192ec3d8f', TILE = 'twmoto-tile', DATA = 'twmoto-data', MAX_TILES = 3000;
 const SHELL = ['./', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 const TILE_HOST = /^(wmts\.nlsc\.gov\.tw|tile\.openstreetmap\.org)$/;
 let n = 0;
@@ -25,6 +25,12 @@ self.addEventListener('fetch', e => {
   const r = e.request, u = new URL(r.url); if (r.method !== 'GET') return;
   if (TILE_HOST.test(u.hostname)) return e.respondWith(tile(r, e));
   if (u.origin !== location.origin) return;
+  // 店家資料：檔名帶內容雜湊，存一份就不再下載；換新檔時刪舊檔
+  if (/\/shops-[0-9a-f]+\.txt$/.test(u.pathname)) return e.respondWith(caches.open(DATA).then(async c => {
+    const hit = await c.match(r); if (hit) return hit; const res = await fetch(r);
+    if (res.ok) e.waitUntil(c.put(r, res.clone()).then(() => c.keys()).then(ks => Promise.all(ks.filter(k => k.url !== r.url).map(k => c.delete(k)))).catch(() => {}));
+    return res;
+  }));
   const home = r.mode === 'navigate' && (u.href.split(/[?#]/)[0] === self.registration.scope || /\/index\.html$/.test(u.pathname));
   e.respondWith(caches.open(APP).then(c => c.match(home ? './' : r)).then(hit => hit || fetch(r)));
 });
