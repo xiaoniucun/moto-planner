@@ -4892,7 +4892,7 @@ globalThis.MP=globalThis.MP||{};MP.data={"rules":[{"id":"fwy-1","name":"國道1�
     var ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     if (ios && navigator.canShare && typeof File === 'function') {
       var f = new File([text], file, { type: type });
-      if (navigator.canShare({ files: [f] })) return navigator.share({ files: [f] }).catch(function (e) { if (!e || e.name !== 'AbortError') save(); });
+      if (navigator.canShare({ files: [f] })) return navigator.share({ files: [f] }).then(function () { return true; }, function (e) { if (e && e.name === 'AbortError') return false; save(); });
     }
     save();
     function save() {
@@ -5035,20 +5035,34 @@ globalThis.MP=globalThis.MP||{};MP.data={"rules":[{"id":"fwy-1","name":"國道1�
     return rs;
   }
 
-  /** 匯入檔裡的路線：檢查格式與起訖，重查路權並取較嚴的結果。不合格就丟出錯誤 */
+  /** 匯入檔裡的路線：只照已知欄位重組一份，檢查起訖，路權以這裡的規則重查為準再併入檔案裡更嚴的結果。不合格就丟出錯誤 */
+  const RANK = { ok: 0, caution: 1, banned: 2 };
   function checkRoutes(rs, ends, plate, rules) {
-    const bad = m => { throw new Error(m); }, rank = { ok: 0, caution: 1, banned: 2 }, num = (x, lo, hi) => typeof x === 'number' && x >= lo && x <= hi;
-    if (!rs.length || rs.length > 12) bad('路線數量');
-    for (const r of rs) {
-      if (!Array.isArray(r.pts) || r.pts.length < 2 || r.pts.length > 60000 || !r.pts.every(p => num(p[0], 20, 27) && num(p[1], 117, 123))) bad('座標');
+    const bad = m => { throw new Error(m); }, num = (x, lo, hi) => typeof x === 'number' && x >= lo && x <= hi, str = (x, n) => (typeof x === 'string' ? x.slice(0, n || 500) : '');
+    const flat = v => (typeof v === 'string' ? v.slice(0, 1000) : typeof v === 'boolean' || (typeof v === 'number' && isFinite(v)) ? v : undefined);
+    const arr = x => (Array.isArray(x) ? x.slice(0, 20000) : []), strs = x => arr(x).filter(v => typeof v === 'string').slice(0, 200).map(v => v.slice(0, 1000));
+    // 巢狀物件只留純量與純量陣列
+    const obj = o => { const q = {}; for (const [k, v] of Object.entries(o)) { if (k === '__proto__') continue; const f = Array.isArray(v) ? v.slice(0, 200).map(flat).filter(x => x !== undefined) : flat(v); if (f !== undefined) q[k] = f; } return q; };
+    const spans = (x, need) => arr(x).map(o => { if (!o || typeof o !== 'object' || !num(o.fromM, -1, 3e6) || !num(o.toM, -1, 3e6)) return need ? bad('路段') : null; return obj(o); }).filter(Boolean);
+    const pairs = x => (Array.isArray(x) && x.length > 1 && x.every(v => Array.isArray(v) && v.length >= 2 && num(v[0], -1, 3e6) && num(v[1], -1000, 1e6)) ? x.map(v => [v[0], v[1]]) : null);
+    if (!Array.isArray(rs) || !rs.length || rs.length > 12) bad('路線數量');
+    const out = rs.map(r => {
+      if (!r || !Array.isArray(r.pts) || r.pts.length < 2 || r.pts.length > 60000 || !r.pts.every(p => num(p[0], 20, 27) && num(p[1], 117, 123))) bad('座標');
       const last = r.pts[r.pts.length - 1], far = (p, e) => MP.geo.dist(p, [e.lat, e.lon]); if (far(r.pts[0], ends[0]) > 3000 || far(last, ends[1]) > 3000) bad('起訖');
       const len = r.cum[r.cum.length - 1] / 1000; if (!num(r.km, 0, 2000) || !num(r.baseMin, 0, 6000) || Math.abs(r.km - len) > Math.max(1, len * 0.1) || r.baseMin < r.km * 0.6) bad('里程或時間');
-      if (typeof r.key !== 'string' || r.key.length > 200 || !Array.isArray(r.segs) || !r.segs.every(s => s && typeof s === 'object' && num(s.fromM, -1, 3e6) && num(s.toM, -1, 3e6))) bad('路段');
-      for (const k of ['tags', 'maneuvers', 'roads', 'corridorTags', 'notes']) if (r[k] != null && !Array.isArray(r[k])) bad(k);
-      if (!r.legal || !(r.legal.status in rank) || !Array.isArray(r.legal.hits)) bad('路權');
-      const now = MP.legal.check(r, plate, rules); if (rank[now.status] > rank[r.legal.status]) r.legal = now;
-    }
-    return rs;
+      if (!str(r.key, 200)) bad('識別碼');
+      const segs = spans(r.segs, true).map(g => Object.assign(g, { name: str(g.name), refs: strs(g.refs), kind: str(g.kind, 20) || 'plain', min: num(g.min, 0, 6000) ? g.min : 0, climbM: +g.climbM || 0, descM: +g.descM || 0, maxGrade: +g.maxGrade || 0, tunnelM: +g.tunnelM || 0, coastM: +g.coastM || 0, curv: +g.curv || 0, osmLimitKmh: Array.isArray(g.osmLimitKmh) && g.osmLimitKmh.length === 2 && g.osmLimitKmh.every(v => num(v, 1, 130)) ? g.osmLimitKmh : null })); if (!segs.length) bad('路段');
+      const prof = pairs(r.prof); if (!prof) bad('時間剖面');
+      const q = { key: str(r.key, 200), patched: !!r.patched, label: str(r.label) || '匯入的路線', engine: str(r.engine, 20), pts: r.pts, cum: r.cum, km: r.km, baseMin: r.baseMin, segs, elev: pairs(r.elev), climbM: num(r.climbM, 0, 1e5) ? r.climbM : 0, tags: strs(r.tags),
+        maneuvers: arr(r.maneuvers).filter(m => m && num(m.m, -1, 3e6)).map(m => ({ m: m.m, text: str(m.text) })), profile: str(r.profile, 40), corridorId: typeof r.corridorId === 'string' ? r.corridorId.slice(0, 100) : null, corridorTags: strs(r.corridorTags), corridorName: str(r.corridorName),
+        roads: spans(r.roads).map(o => Object.assign(o, { names: strs(o.names) })), prof, notes: strs(r.notes), timeSource: str(r.timeSource, 20), turnCount: num(r.turnCount, 0, 1e4) ? r.turnCount : 0 };
+      const now = MP.legal.check(q, plate, rules), f = r.legal; if (!f || typeof f !== 'object' || !Object.prototype.hasOwnProperty.call(RANK, f.status)) bad('路權');
+      const have = new Set(now.hits.map(h => h.ruleId)), more = spans(f.hits).filter(h => typeof h.ruleId === 'string' && !have.has(h.ruleId) && (h.level === 'caution' || h.level === 'banned')).map(h => Object.assign(h, { name: str(h.name), reason: str(h.reason, 1000), mid: Array.isArray(h.mid) && num(h.mid[0], 20, 27) && num(h.mid[1], 117, 123) ? h.mid : null }));
+      const up = RANK[f.status] > RANK[now.status];
+      q.legal = Object.assign({}, now, { status: up ? f.status : now.status, note: up || (more.length && f.status === now.status) ? str(f.note) || now.note : now.note, hits: now.hits.concat(more) }, now.avoid || f.avoid === true ? { avoid: true } : {});
+      return q;
+    });
+    out.warnings = strs(rs.warnings); return out;
   }
 
   /* ---------- 復原／重做 ---------- */
@@ -5065,25 +5079,33 @@ globalThis.MP=globalThis.MP||{};MP.data={"rules":[{"id":"fwy-1","name":"國道1�
 
   /* ---------- 瀏覽器儲存 ---------- */
   function kv() {
-    const nope = { get: async () => null, set: async () => {}, del: async () => {}, clear: async () => {} };
+    const nope = { get: async () => null, set: async () => false, setAll: async () => false, del: async () => {}, clear: async () => {} };
     if (typeof indexedDB === 'undefined') return nope;
     let dbp = null;
     const open = () => dbp || (dbp = new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('timeout')), 2500);
+      const t = setTimeout(() => rej(new Error('timeout')), 4000);
       let rq; try { rq = indexedDB.open('mp.routes.v1', 1); } catch (e) { clearTimeout(t); return rej(e); }
       rq.onupgradeneeded = () => rq.result.createObjectStore('r');
-      rq.onsuccess = () => { clearTimeout(t); res(rq.result); };
+      rq.onsuccess = () => { clearTimeout(t); const db = rq.result; db.onclose = () => { dbp = null; }; db.onversionchange = () => { dbp = null; db.close(); }; res(db); };
       rq.onerror = rq.onblocked = () => { clearTimeout(t); rej(rq.error); };
     }));
-    const run = (mode, fn) => open().then(db => new Promise((res, rej) => {
+    // iPhone 把網頁切到背景後，資料庫連線可能已經斷掉：失敗就丟掉舊連線，重開再試一次
+    const run = (mode, fn) => once(mode, fn).catch(() => { dbp = null; return once(mode, fn); }).catch(e => { dbp = null; throw e; });
+    const once = (mode, fn) => open().then(db => new Promise((res, rej) => {
       const tx = db.transaction('r', mode), rq = fn(tx.objectStore('r'));
       tx.oncomplete = () => res(rq && rq.result); tx.onerror = tx.onabort = () => rej(tx.error);
     }));
     let n = 0;
-    const prune = () => run('readwrite', s => { const q = s.count(); q.onsuccess = () => { let k = q.result - 500; if (k <= 0) return; const c = s.openCursor(); c.onsuccess = () => { const x = c.result; if (x && k > 0) { if (/^v/.test(String(x.key))) { x.delete(); k--; } x.continue(); } }; }; });
+// 超過上限時刪最舊的
+    const prune = () => run('readonly', s => s.count()).then(c => (c <= 600 ? null : new Promise((res, rej) => open().then(db => {
+      const old = [], tx = db.transaction('r', 'readwrite'), st = tx.objectStore('r'), cur = st.openCursor(); tx.oncomplete = res; tx.onerror = tx.onabort = () => rej(tx.error);
+      cur.onsuccess = () => { const x = cur.result; if (x) { if (/^v/.test(String(x.key))) old.push([(x.value && x.value.at) || 0, x.key]); return x.continue(); } old.sort((a, b) => a[0] - b[0]).slice(0, Math.max(0, old.length - 500)).forEach(o => st.delete(o[1])); };
+    }, rej))));
     return {
       get: k => run('readonly', s => s.get(k)).catch(() => null),
-      set: (k, v) => run('readwrite', s => s.put(v, k)).then(() => { if (++n % 40 === 0) return prune(); }).catch(() => {}),
+      set: (k, v) => run('readwrite', s => s.put(v, k)).then(() => { if (++n % 40 === 0) return prune().catch(() => {}); }).then(() => true, () => false),
+      /** 一次交易寫入多筆：全部成功才算成功 */
+      setAll: list => (list.length ? run('readwrite', s => { let q = null; for (const [k, v] of list) q = s.put(v, k); return q; }).then(() => true, () => false) : Promise.resolve(true)),
       del: k => run('readwrite', s => s.delete(k)).catch(() => {}),
       clear: () => run('readwrite', s => s.clear()).catch(() => {})
     };
@@ -5456,6 +5478,7 @@ globalThis.MP=globalThis.MP||{};MP.data={"rules":[{"id":"fwy-1","name":"國道1�
     if (rt.conflict) out.push(h('div.notice', { role: 'alert' }, h('p', h('b', '另一個分頁也改了這份行程。'), '先選要留哪一份，選好之前這個分頁的修改不會儲存。'), h('div.row', btn('載入那一份', () => takeOther(rt.conflict, '載入另一分頁的版本'), { cls: '.btn.small' }), btn('用這一份覆蓋', () => { try { lastSaved = localStorage.getItem(LS); } catch (e) { /* 略 */ } rt.conflict = null; save(); render(); }, { cls: '.btn.small' }))));
     if (!saveOk) out.push(h('div.notice', { role: 'alert' }, h('p', h('b', '這個瀏覽器無法儲存行程。'), '關掉分頁就會不見，請先匯出行程檔。'), h('div.row', btn('匯出行程檔', () => exportFile('json'), { cls: '.btn.small', icon: 'download' }), btn('再試一次', () => { save(); render(); if (saveOk) toast('已儲存。'); }, { cls: '.btn.small' }))));
     if (rt.broken) out.push(h('div.notice', { role: 'alert' }, h('p', h('b', '上次的行程有內容讀不出來。'), '原始內容還留在這台裝置。'), h('div.row', btn('下載原始內容', () => download('行程原始內容.json', rt.broken), { cls: '.btn.small', icon: 'download' }), btn('不需要了', () => { rt.broken = null; try { localStorage.removeItem(LS + '.broken'); } catch (e) { /* 略 */ } render(); }, { cls: '.btn.small' }))));
+    if (rt.unsaved) out.push(h('div.notice', { role: 'alert' }, h('p', h('b', `有 ${rt.unsaved} 段路線沒有存進這台裝置。`), '現在看得到，但關掉後沒有網路會看不到。請完全關閉再重開，重新匯入行程檔。'), h('div.row', btn('知道了', () => { rt.unsaved = 0; render(); }, { cls: '.btn.small' }))));
     if (WEB && !installed() && matchMedia('(pointer: coarse)').matches && !rt.hideInstall) out.push(h('div.notice', h('p', h('b', '先裝到手機主畫面，再匯入行程。'), '主畫面 App 和瀏覽器的資料是分開的，在這裡匯入的行程不會跟過去。'), h('div.row', btn('怎麼裝', () => openSheet('install'), { cls: '.btn.small', icon: 'download' }), btn('先不用', () => { rt.hideInstall = true; try { localStorage.setItem('mp.noinstall', '1'); } catch (e) { /* 略 */ } render(); }, { cls: '.btn.small' }))));
     return out;
   }
@@ -5472,6 +5495,7 @@ globalThis.MP=globalThis.MP||{};MP.data={"rules":[{"id":"fwy-1","name":"國道1�
   function undo() { const x = hist.undo(plan); if (x) { plan = x.s; checkSheet(); touch(); toast('已復原：' + x.label); } }
   function redo() { const x = hist.redo(plan); if (x) { plan = x.s; checkSheet(); touch(); toast('已重做：' + x.label); } }
   function checkSheet() { if (rt.sheet && /^(leg|stop|pause|fuel|order|depart)$/.test(rt.sheet.name)) rt.sheet = null; }
+  setInterval(() => { if (!document.hidden && rt.gps && Date.now() - rt.gps.at > 6e4 && rt.sheet && rt.sheet.name === 'ride') render(); }, 30000);
   /** 匯入時先不要上網查路線，等檔案裡的路線放好再開始 */
   function setPlanHold(p, label) { hold = true; try { setPlan(p, label); } finally { hold = false; } }
   function setPlan(p, label) {
@@ -5499,20 +5523,35 @@ globalThis.MP=globalThis.MP||{};MP.data={"rules":[{"id":"fwy-1","name":"國道1�
     let seeded = false;
     for (const x of list) if (!rt.entries.has(x.sig) && boot.seeds && boot.seeds.seeds[x.sig]) { rt.entries.set(x.sig, { status: 'ok', routes: S.unpack(boot.seeds.seeds[x.sig]), at: Date.parse(boot.seeds.at) || null }); seeded = true; }
     if (seeded) { compute(); render(); }
+    // 這台裝置存過的路線先全部讀出來，不排進連線佇列：沒有網路時，一段查不到不能拖累其他段
+    const cold = list.filter(x => !rt.entries.has(x.sig) && !tried.has(x.sig));
+    if (cold.length) { warm(cold.map(x => x.sig)); return; }
+    if (rt.paused || navigator.onLine === false) {
+      let n = 0; for (const x of list) { const hit = aged.get(x.sig), e = rt.entries.get(x.sig); if (hit && (!e || e.status !== 'ok')) { aged.delete(x.sig); try { rt.entries.set(x.sig, { status: 'ok', routes: S.unpack(hit.p), at: hit.at }); n++; } catch (err) { kv.del(x.sig); } } }
+      if (n) { compute(); render(); queueWx(); }
+    }
     if (rt.paused) return;
     const next = list.find(x => { const e = rt.entries.get(x.sig); return !e || e.status === 'loading'; }); // 這裡沒有查詢在跑，還標成 loading 的就是被中斷的
     if (!next) return;
     loadLeg(next);
+  }
+  const aged = new Map(); // 太舊、有網路時會想更新的路線；連不上時照用
+  const tried = new Set(), MAX_AGE = 21 * 864e5;
+  async function warm(sigs) {
+    sigs.forEach(k => tried.add(k)); const hits = await Promise.all(sigs.map(k => kv.get(k))); let n = 0;
+    hits.forEach((hit, i) => { const k = sigs[i]; if (!hit || !hit.p || rt.entries.has(k)) return; if (Date.now() - hit.at >= MAX_AGE) { aged.set(k, hit); return; } try { rt.entries.set(k, { status: 'ok', routes: S.unpack(hit.p), at: hit.at }); n++; } catch (e) { kv.del(k); } });
+    if (n) { compute(); render(); queueWx(); }
+    pump();
   }
   async function loadLeg(x, force) {
     const d = plan.days[x.di], a = d.stops[x.i], b = d.stops[x.i + 1], leg = d.legs[x.i], ctl = new AbortController(), me = { sig: x.sig, ctl };
     if (rt.running) { rt.running.ctl.abort(); rt.entries.delete(rt.running.sig); }
     rt.running = me; const old = rt.entries.get(x.sig); rt.entries.set(x.sig, { status: 'loading', msg: '等待查詢', di: x.di, i: x.i }); progress(); 
     const args = [[a.lat, a.lon], [b.lat, b.lon]], vias = (leg.vias || []).map(v => [v.lat, v.lon]), hint = leg.routeHint;
-    let e;
+    let e, hit = null;
     try {
-      const hit = force ? null : await kv.get(x.sig);
-      if (hit && hit.p && Date.now() - hit.at < 21 * 864e5) e = { status: 'ok', routes: S.unpack(hit.p), at: hit.at };
+      hit = force ? null : await kv.get(x.sig);
+      if (hit && hit.p && Date.now() - hit.at < MAX_AGE) e = { status: 'ok', routes: S.unpack(hit.p), at: hit.at };
       else {
         const net = force ? { json: (u, o) => MP.net.json(u, Object.assign({}, o, { noCache: true })) } : MP.net;
         const rs = await MP.route.candidates(args[0], args[1], { vias, plate: plan.vehicle.plate, rules: D.rules, corridors: D.corridors, outline: D.outline, hint, signal: ctl.signal, net,
@@ -5523,6 +5562,7 @@ globalThis.MP=globalThis.MP||{};MP.data={"rules":[{"id":"fwy-1","name":"國道1�
     } catch (err) {
       if (rt.running !== me || MP.net.isAbort(err)) { if (rt.running === me) rt.running = null; return; }
       if (old && old.status === 'ok') { e = old; toast('重新查詢失敗，先保留原本的路線：' + err.message); }
+      else if (hit && hit.p) e = { status: 'ok', routes: S.unpack(hit.p), at: hit.at }; // 太舊想更新但連不上：先用舊的
       else e = { status: 'error', err };
       if (/^(NETWORK|OFFLINE|TIMEOUT|RATE_LIMIT|SERVER|FORBIDDEN|NO_FETCH)$/.test(err.code || '')) rt.paused = err.message; // 服務本身有問題就先停，不要連環請求
     }
@@ -6297,7 +6337,8 @@ const own = D.places.map(p => { const a = norm(p.n), r = norm(p.r); const sc = a
     ride() {
       const x = D_(), d = day(), t = taipeiNow(), today = d.date === t.date, g = rt.gps, body = [];
       if (!x.ready) return { title: '騎乘中', body: h('p.muted', '這天的路線還沒算完。') };
-      const P = rideState();
+      const P = rideState(), old = g ? Math.floor((Date.now() - g.at) / 6e4) : 0;
+      if (old >= 1) body.push(h('p.late', { role: 'status' }, `這是 ${old} 分鐘前的位置，正在重新定位。`));
       if (P) {
         const ne = x.eta.events.filter(e => e.type !== 'depart').find(e => e.legIdx > P.i || (e.legIdx === P.i && e.legM > P.m + 80)), nf = x.eta.events.find(e => e.type === 'fuel' && (e.legIdx > P.i || (e.legIdx === P.i && e.legM > P.m)));
         if (ne) body.push(h('div.nextup', h('span', '下一站'), h('b', ne.name), h('p', h('b.time', hhmm(ne.arrive)), ` 到，還有 ${km(Math.max(0, ne.km - P.km))} 公里`)));
@@ -6307,7 +6348,7 @@ const own = D.places.map(p => { const a = norm(p.n), r = norm(p.r); const sc = a
       } else body.push(h('p.muted', g ? '目前位置離這天的路線太遠，無法推算進度。' : rt.gpsErr || '等待定位…'));
       const lv = liveOf(rt.di) ? rt.live.delay : 0;
       body.push(h('p.big', '終點 ', h('b.time', hhmm(x.eta.endMin)), x.eta.sun ? h('span' + (x.eta.sun.marginMin < 0 ? '.late' : ''), '　' + sunText(x.eta.sun.marginMin)) : null),
-        h('h3', '進度跟計畫不一樣？'), today && P ? btn('用現在的位置和時間重算', () => { const base = MP.eta.day(d, x.routes, { prefs: plan.prefs, date: d.date, fuelStops: x.fuel ? x.fuel.stops : [] }); setLive(MP.eta.delayAt(base, P.i, P.m, t.min), 'gps'); }, { icon: 'refresh', cls: '.btn.primary' }) : h('p.muted.small', today ? '有定位後可以自動推算。' : `今天不是 ${dateText(d.date)}，只能手動調整。`),
+        h('h3', '進度跟計畫不一樣？'), today && P && old < 1 ? btn('用現在的位置和時間重算', () => { const base = MP.eta.day(d, x.routes, { prefs: plan.prefs, date: d.date, fuelStops: x.fuel ? x.fuel.stops : [] }); setLive(MP.eta.delayAt(base, P.i, P.m, t.min), 'gps'); }, { icon: 'refresh', cls: '.btn.primary' }) : h('p.muted.small', today ? (old >= 1 ? '等定位更新後才能自動推算。' : '有定位後可以自動推算。') : `今天不是 ${dateText(d.date)}，只能手動調整。`),
         h('div.fld', h('span', '手動：比計畫晚'), h('div.row', btn('−10 分', () => setLive(lv - 10, 'manual'), { cls: '.btn.small' }), h('b.num', G.fmtMin(lv)), btn('+10 分', () => setLive(lv + 10, 'manual'), { cls: '.btn.small' }), btn('+30 分', () => setLive(lv + 30, 'manual'), { cls: '.btn.small' }))),
         lv > 0 && x.eta.sun && x.eta.sun.marginMin < 0 ? catchUp() : null, h('p.muted.small', '重算只影響畫面，不會改動存檔的計畫。騎車時請停妥再操作手機。'),
         h('div.row', btn(rt.gps ? '停止定位' : '開始定位', () => (rt.watch != null ? stopGps() : startGps(true)), { icon: 'gps' }), btn('緊急電話', () => openSheet('contacts'), { icon: 'phone' })));
@@ -6322,7 +6363,7 @@ const own = D.places.map(p => { const a = norm(p.n), r = norm(p.r); const sc = a
         h('h3', '備份與分享'), h('div.col', btn('匯出行程檔（JSON）', () => exportFile('json'), { icon: 'download' }), btn('匯入行程檔', importFile, { icon: 'upload' }), btn('建立分享連結', () => openSheet('share'), { icon: 'share' })),
         h('h3', '準備'), h('div.col', btn('行前清單', () => openSheet('checklist'), { icon: 'check' }), btn('花費', () => openSheet('budget'), { icon: 'money' }), btn('緊急電話與路況', () => openSheet('contacts'), { icon: 'phone' }), btn('騎乘中（定位、延誤重算）', () => openSheet('ride'), { icon: 'nav' }), btn('車輛與騎乘設定', () => openSheet('vehicle'), { icon: 'bike' })),
         h('h3', '顯示'), seg('配色', { auto: '跟隨系統', light: '淺色', dark: '深色' }, th, v => { try { localStorage.setItem('mp.theme', v); } catch (e) { /* 略 */ } applyTheme(v); render(); }), h('div.col', btn('換底圖', () => openSheet('layers'), { icon: 'layers' })),
-        h('h3', '行程'), h('div.col', btn('開新的空白行程', () => { if (confirm('目前的行程會被取代（可以按復原救回）。要先匯出備份的話請按取消。')) { setPlan(S.blankPlan(), '開新行程'); rt.view = 'day'; openSheet('add'); } }, { icon: 'plus' }), btn('載入花東 3 天範例', () => { if (confirm('目前的行程會被範例取代（可以按復原救回）。')) loadSample(); }, { icon: 'map' }), boot.plan ? btn('還原成我的原始行程', () => { if (confirm('會用一開始內建的行程取代目前內容（可以按復原救回）。')) setPlan(loadBoot(), '還原原始行程'); }, { icon: 'undo' }) : null, btn('清除路線與天氣快取', async () => { await kv.clear(); await MP.net.clearCache(); MP.wx.clearCache(); rt.entries.clear(); rt.wxStore.entries = []; rt.wxDay = {}; toast('快取已清除，重新查詢中'); refresh(); }, { icon: 'refresh' }), btn('資料來源與限制', () => openSheet('about'), { icon: 'info' }))] };
+        h('h3', '行程'), h('div.col', btn('開新的空白行程', () => { if (confirm('目前的行程會被取代（可以按復原救回）。要先匯出備份的話請按取消。')) { setPlan(S.blankPlan(), '開新行程'); rt.view = 'day'; openSheet('add'); } }, { icon: 'plus' }), btn('載入花東 3 天範例', () => { if (confirm('目前的行程會被範例取代（可以按復原救回）。')) loadSample(); }, { icon: 'map' }), boot.plan ? btn('還原成我的原始行程', () => { if (confirm('會用一開始內建的行程取代目前內容（可以按復原救回）。')) setPlan(loadBoot(), '還原原始行程'); }, { icon: 'undo' }) : null, btn('清除路線與天氣快取', async () => { tried.clear(); aged.clear(); await kv.clear(); await MP.net.clearCache(); MP.wx.clearCache(); rt.entries.clear(); rt.wxStore.entries = []; rt.wxDay = {}; toast('快取已清除，重新查詢中'); refresh(); }, { icon: 'refresh' }), btn('資料來源與限制', () => openSheet('about'), { icon: 'info' }))] };
     },
     share(s) {
       const make = async strip => { s.busy = true; try { s.r = await MP.io.shareLink(plan, location.href, { stripNotes: strip }); } catch (e) { s.err = e.message; } s.busy = false; if (rt.sheet === s) render(); };
@@ -6460,21 +6501,26 @@ const own = D.places.map(p => { const a = norm(p.n), r = norm(p.r); const sc = a
   }
   /** 檔案裡的路線當成不可信的內容：格式要對、起訖要對得上，路權用這裡的規則重新檢查，兩者取較嚴的 */
   async function adoptRoutes(routes) {
-    const want = new Map(); plan.days.forEach((d, di) => d.legs.forEach((l, i) => want.set(legSig(d, i), [d.stops[i], d.stops[i + 1]]))); let n = 0;
+    const want = new Map(); plan.days.forEach((d, di) => d.legs.forEach((l, i) => want.set(legSig(d, i), [d.stops[i], d.stops[i + 1]]))); const got = [];
     for (const [sig, ends] of want) {
-      if (!Object.prototype.hasOwnProperty.call(routes, sig)) continue; const cur = rt.entries.get(sig); if (cur && cur.status === 'ok') continue;
-      try { const x = routes[sig], rs = S.checkRoutes(S.unpack(x.p), ends, plan.vehicle.plate, D.rules), at = Math.min(Date.now(), +x.at || 0); rt.entries.set(sig, { status: 'ok', routes: rs, at }); await kv.set(sig, { at: Date.now(), p: S.pack(rs) }); n++; } catch (e) { /* 這段不採用，之後上網查 */ }
+      if (!Object.prototype.hasOwnProperty.call(routes, sig)) continue; const cur = rt.entries.get(sig); if (cur && cur.status === 'ok') { got.push([sig, cur.routes, null]); continue; }
+      try { const x = routes[sig]; got.push([sig, S.checkRoutes(S.unpack(x.p), ends, plan.vehicle.plate, D.rules), Math.max(0, Math.min(Date.now(), +x.at || 0))]); } catch (e) { /* 這段不採用，之後上網查 */ }
     }
-    if (n) { compute(); render(); pump(); queueWx(); }
-    return n;
+    if (rt.running && got.some(g => g[0] === rt.running.sig)) { rt.running.ctl.abort(); rt.running = null; }
+    const fresh = got.filter(g => g[2] != null); for (const [sig, rs, at] of fresh) rt.entries.set(sig, { status: 'ok', routes: rs, at });
+    try { compute(); render(); } catch (e) { console.error(e); fresh.forEach(g => rt.entries.delete(g[0])); compute(); render(); pump(); return 0; } // 算不動就整批不用，也不存
+    toast('正在把路線存進這台裝置，請先不要關閉…');
+    const ok = await kv.setAll(got.map(([sig, rs]) => [sig, { at: Date.now(), p: S.pack(rs) }]));
+    rt.unsaved = ok ? 0 : got.length; render(); pump(); queueWx(); return got.length;
   }
-  function exportFile(kind) {
-    const n = plan.title || '行程', part = rt.days.some(x => !x.ready && x.legs.length);
+  async function exportFile(kind) {
+    let r; const n = plan.title || '行程', part = rt.days.some(x => !x.ready && x.legs.length);
     try {
-      if (kind === 'json') MP.io.download(n + '.json', bundle(), 'application/json');
-      if (kind === 'gpx') MP.io.download(n + '.gpx', MP.io.gpx(plan, exportCtx()), 'application/gpx+xml');
-      if (kind === 'ics') { if (!plan.days.some(d => d.date)) return toast('先設定日期才能加入行事曆。'); MP.io.download(n + '.ics', MP.io.ics(plan, exportCtx()), 'text/calendar'); }
-      if (kind === 'book') MP.io.download(n + ' 路書.html', MP.io.roadbook(plan, exportCtx()), 'text/html');
+      if (kind === 'json') r = MP.io.download(n + '.json', bundle(), 'application/json');
+      if (kind === 'gpx') r = MP.io.download(n + '.gpx', MP.io.gpx(plan, exportCtx()), 'application/gpx+xml');
+      if (kind === 'ics') { if (!plan.days.some(d => d.date)) return toast('先設定日期才能加入行事曆。'); r = MP.io.download(n + '.ics', MP.io.ics(plan, exportCtx()), 'text/calendar'); }
+      if (kind === 'book') r = MP.io.download(n + ' 路書.html', MP.io.roadbook(plan, exportCtx()), 'text/html');
+      if (await r === false) return toast('已取消，沒有存檔。');
       toast('已產生檔案' + (part && kind !== 'json' ? '，但有幾段路線還沒算完，內容不完整。' : '。'));
     } catch (e) { console.error(e); toast('匯出失敗：' + e.message); }
   }
@@ -6497,6 +6543,7 @@ const own = D.places.map(p => { const a = norm(p.n), r = norm(p.r); const sc = a
     let mine = false; navigator.serviceWorker.addEventListener('controllerchange', () => { if (mine) location.reload(); });
     const ask = w => toast('有新版本。', { label: '更新', fn: () => { mine = true; w.postMessage('skip'); } });
     navigator.serviceWorker.register('./sw.js').then(reg => {
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
       if (reg.active) rt.offlineReady = true;
       if (reg.waiting && navigator.serviceWorker.controller) ask(reg.waiting);
       reg.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state !== 'installed') return; if (navigator.serviceWorker.controller) ask(w); else { rt.offlineReady = true; toast('已存到這台裝置，可以離線使用。'); } }); });
