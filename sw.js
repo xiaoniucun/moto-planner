@@ -1,7 +1,7 @@
 /* 離線支援。版本字串由 build.mjs 依內容雜湊填入。
  * 程式本體：先用快取，新版在背景下載，使用者按「更新」或下次完全關閉重開才換。
  * 底圖：有網路就抓新的並留一份，沒網路才用看過的那份。路線與天氣由程式自己存，這裡不碰。 */
-const APP = 'twmoto-app-1c750962aeb5', TILE = 'twmoto-tile', DATA = 'twmoto-data', MAX_TILES = 3000;
+const APP = 'twmoto-app-49b8abf80c12', TILE = 'twmoto-tile', DATA = 'twmoto-data', MAX_TILES = 3000;
 const SHELL = ['./', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 const TILE_HOST = /^(wmts\.nlsc\.gov\.tw|tile\.openstreetmap\.org)$/;
 let n = 0;
